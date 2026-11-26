@@ -1,0 +1,68 @@
+# Builds Gadgetbridge from the open R20/R11M (Yucheng YCBT) pull request #6239,
+# with the device-name match widened so an "R21 xxxx" ring is recognized too.
+#
+# Put this file in a GitHub repo at:  .github/workflows/build-r21-gadgetbridge.yml
+# Then: Actions tab -> "Build Gadgetbridge (R21 test)" -> Run workflow.
+# When it finishes, download the "gadgetbridge-r21-apk" artifact from the run page.
+
+name: Build Gadgetbridge (R21 test)
+
+on:
+  push:
+    branches: [r21]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Get the PR source from Codeberg
+        run: |
+          git clone --depth 1 --branch feature/r20-ycbt \
+            https://codeberg.org/arielsaghiv/Gadgetbridge.git gb
+          cd gb && git log -1 --format='Building commit %h (%ci): %s'
+
+      - name: Let the driver match "R21" as well as "R20"
+        working-directory: gb
+        run: |
+          # The driver's name pattern matches "R20 <hex>" and "R11M".
+          # Find the line(s) in the device coordinator(s) that define that pattern.
+          files=$(grep -rl --include='*.java' --include='*.kt' 'R11M' app/src/main/java || true)
+          echo "Files mentioning R11M:"; echo "$files"
+          [ -n "$files" ] || { echo "Could not find the R20/R11M driver"; exit 1; }
+
+          changed=0
+          for f in $files; do
+            if grep -nE 'Pattern\.compile|getSupportedDeviceName|supportsDeviceName' "$f" >/dev/null; then
+              echo "--- before ($f):"; grep -nE 'R20' "$f" | grep -E 'R11M|Pattern|"\^?R20' || true
+              # Only touch lines that look like the name pattern (contain both R20 and R11M,
+              # or a Pattern.compile with R20).
+              sed -i -E '/(R11M|Pattern\.compile)/ s/R20/R2[01]/g' "$f"
+              echo "--- after ($f):";  grep -nE 'R2\[01\]' "$f" || true
+              grep -q 'R2\[01\]' "$f" && changed=1
+            fi
+          done
+          [ "$changed" = 1 ] || { echo "Name pattern not changed - check the lines printed above"; exit 1; }
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Build debug APKs
+        working-directory: gb
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon assembleDebug -x lint
+
+      - name: Upload APKs
+        uses: actions/upload-artifact@v4
+        with:
+          name: gadgetbridge-r21-apk
+          path: gb/app/build/outputs/apk/**/*.apk
+          if-no-files-found: error
