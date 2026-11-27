@@ -89,7 +89,7 @@ public class R20Coordinator extends AbstractBLEDeviceCoordinator {
     @Override
     protected Pattern getSupportedDeviceName() {
         // R20 advertises as "R20 <hex>"; firmware internal name is "R11M".
-        return Pattern.compile("^(R20([ _-].*)?|R11M)$", Pattern.CASE_INSENSITIVE);
+        return Pattern.compile("^(R2[01]([ _-].*)?|R11M)$", Pattern.CASE_INSENSITIVE);
     }
 
     @Override
@@ -164,7 +164,7 @@ public class R20Coordinator extends AbstractBLEDeviceCoordinator {
         // see real data instead of an empty view. Pattern lifted from
         // {@link nodomain.freeyourgadget.gadgetbridge.devices.generic_hr.GenericHeartRateActivitySampleProvider}.
         // TODO(#6239): per @ThomasKuehne, UI should read from HR provider directly; tracked separately.
-        return new GenericHeartRateActivitySampleProvider(device, session);
+        return new R20ActivitySampleProvider(device, session);
     }
 
     @Nullable
