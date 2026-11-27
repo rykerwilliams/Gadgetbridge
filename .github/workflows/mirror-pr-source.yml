@@ -1,0 +1,29 @@
+# Copies the Codeberg PR #6239 source into this fork as a snapshot branch "pr-src",
+# so it can be read and patched from GitHub.
+name: Mirror PR source
+
+on:
+  push:
+    branches: [r21]
+    paths: [".github/workflows/mirror-pr-source.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  mirror:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Snapshot Codeberg branch into pr-src
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          git clone --depth 1 --branch feature/r20-ycbt https://codeberg.org/arielsaghiv/Gadgetbridge.git src
+          cd src
+          msg=$(git log -1 --format='Snapshot of arielsaghiv/Gadgetbridge feature/r20-ycbt @ %h (%ci)')
+          rm -rf .git
+          git init -q -b pr-src
+          git add -A
+          git -c user.name="github-actions" -c user.email="actions@github.com" commit -q -m "$msg"
+          git push -f "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git" pr-src

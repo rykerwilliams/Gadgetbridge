@@ -10,6 +10,7 @@ name: Build Gadgetbridge (R21 test)
 on:
   push:
     branches: [r21]
+    paths-ignore: [".github/workflows/mirror-pr-source.yml"]
   workflow_dispatch:
 
 jobs:
