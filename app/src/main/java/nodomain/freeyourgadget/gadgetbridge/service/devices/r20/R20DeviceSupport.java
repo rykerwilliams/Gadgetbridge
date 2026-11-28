@@ -305,6 +305,9 @@ public class R20DeviceSupport extends AbstractBTLESingleDeviceSupport {
         return false;
     }
 
+    /** Set once a GET_DEVICE_INFO reply carried a battery level; that source wins. */
+    private boolean batteryFromDeviceInfo = false;
+
     private void handleVendor(R20Packet pkt) {
         int dtype = pkt.getDataType();
         byte[] p  = pkt.getPayload();
@@ -318,11 +321,21 @@ public class R20DeviceSupport extends AbstractBTLESingleDeviceSupport {
                 ev.fwVersion = fw;
                 evaluateGBDeviceEvent(ev);
                 LOG.info("R20 fw version: {}", fw);
+                int devInfoPct = R20Packet.parseDeviceInfoBattery(p);
+                if (devInfoPct >= 0) {
+                    batteryFromDeviceInfo = true;
+                    GBDeviceEventBatteryInfo bev = new GBDeviceEventBatteryInfo();
+                    bev.level = devInfoPct;
+                    evaluateGBDeviceEvent(bev);
+                    LOG.info("R20 battery (device info): {}%", devInfoPct);
+                }
                 break;
             }
             case R20Constants.GET_POWER_STATISTICS: {
                 int pct = R20Packet.parseBatteryPercent(p);
-                if (pct >= 0) {
+                LOG.debug("R20 power statistics byte[28]={} (used only if device info had no battery: {})",
+                        pct, !batteryFromDeviceInfo);
+                if (pct >= 0 && !batteryFromDeviceInfo) {
                     GBDeviceEventBatteryInfo ev = new GBDeviceEventBatteryInfo();
                     ev.level = pct;
                     evaluateGBDeviceEvent(ev);
@@ -1096,6 +1109,8 @@ public class R20DeviceSupport extends AbstractBTLESingleDeviceSupport {
     public void onFetchRecordedData(int dataTypes) {
         try {
             TransactionBuilder b = createTransactionBuilder("R20 history sync");
+            // Refresh battery on every sync (the reply also carries the battery level).
+            writePacket(b, R20Packet.getDeviceInfo());
             boolean any = false;
             if ((dataTypes & RecordedDataTypes.TYPE_HEART_RATE) != 0) {
                 writePacket(b, R20Packet.healthHistory(R20Constants.HEALTH_HISTORY_HEART));

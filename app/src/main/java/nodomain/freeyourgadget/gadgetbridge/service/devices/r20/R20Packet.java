@@ -209,6 +209,18 @@ public final class R20Packet {
 
     /** Firmware version "{maj}.{min}" extracted from device-info payload.
      *  Byte 2 = minor, byte 3 = major (little-endian field convention). */
+    /**
+     * Battery level from the GET_DEVICE_INFO reply (YCBT layout: deviceId u16,
+     * fw minor, fw major, battery state, battery percent). Verified on an R21
+     * (fw 1.13): reported 66 then 56 over a day, while the power-statistics
+     * byte stayed at 0x60 (96).
+     */
+    public static int parseDeviceInfoBattery(byte[] payload) {
+        if (payload == null || payload.length < 6) return -1;
+        int pct = payload[5] & 0xFF;
+        return pct <= 100 ? pct : -1;
+    }
+
     public static String parseFirmwareVersion(byte[] payload) {
         if (payload == null || payload.length < 4) return null;
         return (payload[3] & 0xFF) + "." + (payload[2] & 0xFF);
