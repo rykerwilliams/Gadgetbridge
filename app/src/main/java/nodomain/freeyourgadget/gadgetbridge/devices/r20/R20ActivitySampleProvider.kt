@@ -35,20 +35,64 @@ class R20ActivitySampleProvider(private val dev: GBDevice, private val sess: Dao
     private val sleepStages = GenericSleepStageSampleProvider(dev, sess)
 
     override fun getAllActivitySamples(timestampFrom: Int, timestampTo: Int): MutableList<GenericActivitySample> {
-        val byMinute = sortedMapOf<Int, GenericActivitySample>()
+        // Keyed by timestamp (seconds). Sleep/step samples sit on whole minutes.
+        val byTs = sortedMapOf<Int, GenericActivitySample>()
+        val hrMinutes = HashMap<Int, GenericActivitySample>()
         for (s in super.getAllActivitySamples(timestampFrom, timestampTo)) {
-            byMinute.putIfAbsent((s.timestamp / 60) * 60, s)
+            val m = (s.timestamp / 60) * 60
+            if (hrMinutes.putIfAbsent(m, s) == null) byTs[s.timestamp] = s
         }
-        fun sampleAt(t: Int) = byMinute.getOrPut(t) {
+        fun minuteSample(t: Int): GenericActivitySample = hrMinutes[t] ?: byTs.getOrPut(t) {
             GenericActivitySample().also { it.provider = this; it.timestamp = t }
         }
 
-        overlaySteps(timestampFrom, timestampTo, ::sampleAt)
-        overlaySleep(timestampFrom, timestampTo, ::sampleAt)
-        return byMinute.values.toMutableList()
+        val sleep = sleepKindsByMinute(timestampFrom, timestampTo)
+        overlaySteps(timestampFrom, timestampTo, sleep, ::minuteSample)
+        for ((t, kind) in sleep) minuteSample(t).rawKind = kind.code
+
+        // SleepAnalysis credits each sample with the time since the previous one.
+        // HR data can be hours apart, so without a marker the first sleep minute
+        // would absorb the whole gap before it (e.g. 6h20 of sleep shown as 12h).
+        // Put a non-sleep marker 1 s before each run of sleep minutes and 1 minute
+        // after it, so gaps outside the ring's sleep sessions don't count as sleep.
+        for (t in sleep.keys) {
+            if (!sleep.containsKey(t - 60) && t - 1 >= timestampFrom) addMarker(byTs, t - 1)
+            if (!sleep.containsKey(t + 60) && t + 60 <= timestampTo) addMarker(byTs, t + 60)
+        }
+        return byTs.values.toMutableList()
     }
 
-    private fun overlaySteps(from: Int, to: Int, sampleAt: (Int) -> GenericActivitySample) {
+    private fun addMarker(byTs: java.util.SortedMap<Int, GenericActivitySample>, t: Int) {
+        val existing = byTs[t]
+        if (existing != null) return
+        byTs[t] = GenericActivitySample().also { it.provider = this; it.timestamp = t }
+    }
+
+    /** Whole-minute timestamps -> sleep ActivityKind, from the stored sleep stages. */
+    private fun sleepKindsByMinute(from: Int, to: Int): Map<Int, ActivityKind> {
+        val out = HashMap<Int, ActivityKind>()
+        val stages = sleepStages.getAllSamples(from * 1000L, to * 1000L).toMutableList()
+        sleepStages.getLastSampleBefore(from * 1000L)?.let { prev ->
+            if (prev.timestamp + prev.duration * 1000L > from * 1000L) stages.add(0, prev)
+        }
+        LOG.debug("R20 sleep overlay: {} stage records in {}..{}", stages.size, from, to)
+        for (st in stages) {
+            val kind = ActivityKind.fromCode(st.stage)
+            if (kind == ActivityKind.UNKNOWN) continue
+            val startSec = (st.timestamp / 1000L).toInt()
+            val endSec = startSec + st.duration
+            // minutes whose start lies inside the stage
+            var t = ((startSec + 59) / 60) * 60
+            while (t < endSec && t <= to) {
+                if (t >= from) out[t] = kind
+                t += 60
+            }
+        }
+        return out
+    }
+
+    private fun overlaySteps(from: Int, to: Int, sleep: Map<Int, ActivityKind>,
+                             sampleAt: (Int) -> GenericActivitySample) {
         val dbDevice = DBHelper.findDevice(dev, sess) ?: return
         val points = sess.genericMetricSampleDao.queryBuilder()
             .where(
@@ -79,37 +123,18 @@ class R20ActivitySampleProvider(private val dev: GBDevice, private val sess: Dao
 
             val startMin = ((startMs / 1000L).toInt() / 60) * 60
             val endMin = ((ts / 1000L).toInt() / 60) * 60
-            val minutes = if (endMin > startMin) ((endMin - startMin) / 60) else 1
-            val firstMin = if (endMin > startMin) startMin + 60 else endMin
-            val per = delta / minutes
-            var rem = delta % minutes
-            for (k in 0 until minutes) {
-                val t = firstMin + k * 60
+            val all = if (endMin > startMin) (startMin + 60..endMin step 60).toList() else listOf(endMin)
+            // Steps happen while awake: skip minutes the ring recorded as sleep.
+            val awake = all.filter { !sleep.containsKey(it) }.ifEmpty { all }
+            val per = delta / awake.size
+            var rem = delta % awake.size
+            for (t in awake) {
                 val share = per + if (rem > 0) 1 else 0
                 if (rem > 0) rem--
                 if (t < from || t > to || share == 0) continue
                 val s = sampleAt(t)
                 s.steps = maxOf(s.steps, 0) + share
                 if (s.rawKind == ActivitySample.NOT_MEASURED) s.rawKind = ActivityKind.ACTIVITY.code
-            }
-        }
-    }
-
-    private fun overlaySleep(from: Int, to: Int, sampleAt: (Int) -> GenericActivitySample) {
-        val stages = sleepStages.getAllSamples(from * 1000L, to * 1000L).toMutableList()
-        sleepStages.getLastSampleBefore(from * 1000L)?.let { prev ->
-            if (prev.timestamp + prev.duration * 1000L > from * 1000L) stages.add(0, prev)
-        }
-        LOG.debug("R20 sleep overlay: {} stage records in {}..{}", stages.size, from, to)
-        for (st in stages) {
-            val kind = ActivityKind.fromCode(st.stage)
-            if (kind == ActivityKind.UNKNOWN) continue
-            val start = ((st.timestamp / 1000L).toInt() / 60) * 60
-            val end = start + maxOf(st.duration, 60)
-            var t = maxOf(start, (from / 60) * 60)
-            while (t < end && t <= to) {
-                sampleAt(t).rawKind = kind.code
-                t += 60
             }
         }
     }
