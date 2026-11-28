@@ -230,7 +230,7 @@ public class R20Coordinator extends AbstractBLEDeviceCoordinator {
 
     // -------- Capabilities --------
 
-    @Override public boolean supportsStepCounter(@NonNull GBDevice device)      { return false; }
+    @Override public boolean supportsStepCounter(@NonNull GBDevice device)      { return true; }
     @Override public boolean supportsDataFetching(@NonNull GBDevice device)     { return true; }
     @Override public boolean supportsRealtimeData(@NonNull GBDevice device)     { return true; }
     @Override public boolean supportsHeartRateMeasurement(@NonNull GBDevice device) { return true; }

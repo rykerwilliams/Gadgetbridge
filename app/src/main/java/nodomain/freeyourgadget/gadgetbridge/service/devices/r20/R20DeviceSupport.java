@@ -16,6 +16,8 @@
     along with this program.  If not, see <https://www.gnu.org/licenses/>. */
 package nodomain.freeyourgadget.gadgetbridge.service.devices.r20;
 
+import nodomain.freeyourgadget.gadgetbridge.devices.r20.R20ActivitySampleProvider;
+
 import android.bluetooth.BluetoothGatt;
 import android.bluetooth.BluetoothGattCharacteristic;
 import android.content.Intent;
@@ -192,6 +194,7 @@ public class R20DeviceSupport extends AbstractBTLESingleDeviceSupport {
         // from the device-detail screen.
         writePacket(builder, R20Packet.healthHistory(R20Constants.HEALTH_HISTORY_HEART));
         writePacket(builder, R20Packet.healthHistory(R20Constants.HEALTH_HISTORY_BLOOD));
+        sleepStreamBuf = new byte[0];
         writePacket(builder, R20Packet.healthHistory(R20Constants.HEALTH_HISTORY_SLEEP));
         writePacket(builder, R20Packet.healthHistory(R20Constants.HEALTH_HISTORY_SPORT));
         writePacket(builder, R20Packet.healthHistory(R20Constants.HEALTH_HISTORY_ALL));
@@ -342,9 +345,19 @@ public class R20DeviceSupport extends AbstractBTLESingleDeviceSupport {
                 }
                 break;
             }
-            case R20Constants.GET_NOW_STEP:
-                LOG.info("R20 current step count: {}", R20Packet.parseStepCount(p));
+            case R20Constants.GET_NOW_STEP: {
+                final int steps = R20Packet.parseStepCount(p);
+                LOG.info("R20 current step count: {} (raw {})", steps, GB.hexdump(p));
+                if (steps >= 0) {
+                    final long now = System.currentTimeMillis();
+                    withDb((session, deviceId, userId) ->
+                            new GenericMetricSampleProvider(getDevice(), session).addSample(
+                                    new GenericMetricSample(now, deviceId, userId,
+                                            R20ActivitySampleProvider.STEPS_CUMULATIVE_METRIC_ID,
+                                            (double) steps, null)));
+                }
                 break;
+            }
             case R20Constants.REAL_UPLOAD_HEART:
                 if (p.length >= 1) persistHr(System.currentTimeMillis(), p[0] & 0xFF);
                 break;
@@ -372,7 +385,7 @@ public class R20DeviceSupport extends AbstractBTLESingleDeviceSupport {
                 handleBpHistory(p);
                 break;
             case R20Constants.HEALTH_STREAM_SLEEP:
-                handleSleepHistory(p);
+                handleSleepStream(p);
                 break;
             case R20Constants.HEALTH_STREAM_ALL:
                 handleAllHistory(p);
@@ -682,6 +695,15 @@ public class R20DeviceSupport extends AbstractBTLESingleDeviceSupport {
                             r.bloodSugar, r.cvrr);
                 }
             }
+            final java.util.List<GenericMetricSample> stepBatch = new ArrayList<>(records.size());
+            for (R20Packet.AllRecord r : records) {
+                // Composite records carry the ring's cumulative step count for the day.
+                if (r.timestampMs >= 1577836800000L) { // ignore 2000-01-01 placeholder records
+                    stepBatch.add(new GenericMetricSample(r.timestampMs, deviceId, userId,
+                            R20ActivitySampleProvider.STEPS_CUMULATIVE_METRIC_ID, (double) r.steps, null));
+                }
+            }
+            if (!stepBatch.isEmpty()) new GenericMetricSampleProvider(getDevice(), session).addSamples(stepBatch);
             if (!hrBatch.isEmpty())   new GenericHeartRateSampleProvider(getDevice(), session).addSamples(hrBatch);
             if (!spo2Batch.isEmpty()) new GenericSpo2SampleProvider(getDevice(), session).addSamples(spo2Batch);
             if (!bpBatch.isEmpty())   new GenericBloodPressureSampleProvider(getDevice(), session).addSamples(bpBatch);
@@ -847,7 +869,46 @@ public class R20DeviceSupport extends AbstractBTLESingleDeviceSupport {
         }
     }
 
-    private long handleSleepHistory(byte[] payload) {
+    /** Bytes of a sleep session whose start arrived in an earlier packet. */
+    private byte[] sleepStreamBuf = new byte[0];
+
+    /**
+     * Sleep sessions (AF FA &lt;len u16&gt; ...) can span two BLE packets. Parsing
+     * each packet on its own silently dropped every session after the first
+     * split one (seen on an R21: 3 sessions sent, only the first stored).
+     * Reassemble across packets and hand only complete sessions to the parser.
+     */
+    private void handleSleepStream(byte[] packet) {
+        final byte[] buf = new byte[sleepStreamBuf.length + packet.length];
+        System.arraycopy(sleepStreamBuf, 0, buf, 0, sleepStreamBuf.length);
+        System.arraycopy(packet, 0, buf, sleepStreamBuf.length, packet.length);
+        final java.io.ByteArrayOutputStream complete = new java.io.ByteArrayOutputStream();
+        int i = 0;
+        while (i + 4 <= buf.length) {
+            if ((buf[i] & 0xFF) != 0xAF || (buf[i + 1] & 0xFF) != 0xFA) {
+                int next = -1;
+                for (int k = i + 1; k + 1 < buf.length; k++) {
+                    if ((buf[k] & 0xFF) == 0xAF && (buf[k + 1] & 0xFF) == 0xFA) { next = k; break; }
+                }
+                LOG.warn("R20 sleep stream: no session marker at {}, skipping to {}", i, next);
+                if (next < 0) { i = buf.length; break; }
+                i = next;
+                continue;
+            }
+            final int len = (buf[i + 2] & 0xFF) | ((buf[i + 3] & 0xFF) << 8);
+            if (len < 20) { i += 2; continue; }
+            if (i + len > buf.length) break; // rest arrives in the next packet
+            complete.write(buf, i, len);
+            i += len;
+        }
+        sleepStreamBuf = (buf.length - i > 0 && buf.length - i < 4096)
+                ? java.util.Arrays.copyOfRange(buf, i, buf.length) : new byte[0];
+        LOG.debug("R20 sleep stream: packet {}b, {}b complete sessions, {}b carried over",
+                packet.length, complete.size(), sleepStreamBuf.length);
+        if (complete.size() > 0) handleSleepHistory(complete.toByteArray(), packet.length);
+    }
+
+    private long handleSleepHistory(byte[] payload, int ackLen) {
         final List<R20Packet.SleepSession> allSessions = R20Packet.parseSleepSessions(payload);
         final long hwm = getHwm(HWM_SLEEP);
         final List<R20Packet.SleepSession> sessions = new ArrayList<>(allSessions.size());
@@ -936,7 +997,7 @@ public class R20DeviceSupport extends AbstractBTLESingleDeviceSupport {
                 metricProvider.addSamples(metricBatch);
             }
         });
-        if (!sessions.isEmpty() && persisted) sendHistoryAck(R20Constants.HEALTH_STREAM_SLEEP, payload.length);
+        if (!sessions.isEmpty() && persisted) sendHistoryAck(R20Constants.HEALTH_STREAM_SLEEP, ackLen);
         long newest = 0L;
         for (R20Packet.SleepSession s : sessions) if (s.endTimeMs > newest) newest = s.endTimeMs;
         if (persisted) {
@@ -1137,6 +1198,7 @@ public class R20DeviceSupport extends AbstractBTLESingleDeviceSupport {
                 any = true;
             }
             if ((dataTypes & RecordedDataTypes.TYPE_SLEEP) != 0) {
+                sleepStreamBuf = new byte[0];
                 writePacket(b, R20Packet.healthHistory(R20Constants.HEALTH_HISTORY_SLEEP));
                 any = true;
             }

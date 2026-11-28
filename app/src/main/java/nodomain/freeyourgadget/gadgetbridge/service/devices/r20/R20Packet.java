@@ -190,12 +190,17 @@ public final class R20Packet {
         return payload[28] & 0xFF;
     }
 
+    /**
+     * GET_NOW_STEP reply: steps (u24 LE), distance (u16), calories (u16).
+     * The old offset 5..8 was the calorie field: on an R21 it read 4439 / 5435
+     * while the composite history showed ~7000 / ~8500 steps at the same times,
+     * matching bytes 0..2 (0x1B67 = 7015, 0x2156 = 8534).
+     */
     public static int parseStepCount(byte[] payload) {
-        if (payload == null || payload.length < 9) return -1;
-        return  (payload[5] & 0xFF)
-             | ((payload[6] & 0xFF) << 8)
-             | ((payload[7] & 0xFF) << 16)
-             | ((payload[8] & 0xFF) << 24);
+        if (payload == null || payload.length < 3) return -1;
+        return  (payload[0] & 0xFF)
+             | ((payload[1] & 0xFF) << 8)
+             | ((payload[2] & 0xFF) << 16);
     }
 
     public static String parseDeviceName(byte[] payload) {

@@ -20,6 +20,10 @@ jobs:
           distribution: temurin
           java-version: "21"
       - uses: gradle/actions/setup-gradle@v4
+      - name: Use this fork's fixed debug signing key (so updates install over each other)
+        run: |
+          mkdir -p ~/.android
+          cp .github/r21-debug.keystore ~/.android/debug.keystore
       - name: Build debug APKs
         run: |
           chmod +x gradlew
