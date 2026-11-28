@@ -185,6 +185,7 @@ public class R20DeviceSupport extends AbstractBTLESingleDeviceSupport {
         // Initial info pulls.
         writePacket(builder, R20Packet.getDeviceName());
         writePacket(builder, R20Packet.getDeviceInfo());
+        writePacket(builder, R20Packet.getSupportFunction());
         writePacket(builder, R20Packet.getPowerStatistics());
         writePacket(builder, R20Packet.getNowStep());
 
@@ -318,6 +319,17 @@ public class R20DeviceSupport extends AbstractBTLESingleDeviceSupport {
             case R20Constants.GET_DEVICE_NAME:
                 LOG.info("R20 device name: {}", R20Packet.parseDeviceName(p));
                 break;
+            case R20Constants.GET_SUPPORT_FUNCTION: {
+                LOG.info("R20 feature flags: {}", GB.hexdump(p));
+                if (p.length > 8) {
+                    final boolean hasTemp = (p[8] & 0x01) != 0;
+                    LOG.info("R20 features: steps={} sleep={} heartRate={} blood={} temperature={}",
+                            (p[0] >> 7) & 1, (p[0] >> 6) & 1, (p[0] >> 3) & 1, p[0] & 1, hasTemp ? 1 : 0);
+                    GBApplication.getDeviceSpecificSharedPrefs(getDevice().getAddress()).edit()
+                            .putBoolean(R20Constants.PREF_HAS_TEMPERATURE, hasTemp).apply();
+                }
+                break;
+            }
             case R20Constants.GET_DEVICE_INFO: {
                 String fw = R20Packet.parseFirmwareVersion(p);
                 GBDeviceEventVersionInfo ev = new GBDeviceEventVersionInfo();

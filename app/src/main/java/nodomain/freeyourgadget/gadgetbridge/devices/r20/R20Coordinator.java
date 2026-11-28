@@ -242,7 +242,12 @@ public class R20Coordinator extends AbstractBLEDeviceCoordinator {
     /** R20 doesn't measure HRV in hardware — supplied as a software-derived proxy. */
     @Override public boolean supportsHrvMeasurement(@NonNull GBDevice device) { return true; }
     @Override public boolean supportsStressMeasurement(@NonNull GBDevice device) { return false; }
-    @Override public boolean supportsTemperatureMeasurement(@NonNull GBDevice device) { return true; }
+    /** Shown unless the ring's feature flags said it has no temperature sensor (e.g. R21 fw 1.13). */
+    @Override public boolean supportsTemperatureMeasurement(@NonNull GBDevice device) {
+        return nodomain.freeyourgadget.gadgetbridge.GBApplication
+                .getDeviceSpecificSharedPrefs(device.getAddress())
+                .getBoolean(R20Constants.PREF_HAS_TEMPERATURE, true);
+    }
 
     @Override public boolean isExperimental() { return true; }
 

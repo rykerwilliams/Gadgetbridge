@@ -57,6 +57,10 @@ public final class R20Constants {
     public static final int ENABLE_BG_SPO2_MONITOR    = 0x0126;
 
     public static final int GET_DEVICE_INFO           = 0x0200;
+    /** YCBT GetDeviceSupportFunction: feature bit-flags (byte 8 bit 0 = has temperature). */
+    public static final int GET_SUPPORT_FUNCTION      = 0x0201;
+    /** Device-specific pref written once the ring reports its feature flags. */
+    public static final String PREF_HAS_TEMPERATURE   = "r20_has_temperature";
     public static final int GET_DEVICE_SUPPORT_FN     = 0x0201;
     public static final int GET_DEVICE_NAME           = 0x0203;
     public static final int GET_NOW_STEP              = 0x020C;
@@ -112,6 +116,7 @@ public final class R20Constants {
     // the corresponding Get* commands.
 
     public static final byte[] MAGIC_GET_DEVICE_INFO       = {'G', 'C'};
+    public static final byte[] MAGIC_GET_SUPPORT_FUNCTION  = {'G', 'F'};
     public static final byte[] MAGIC_GET_DEVICE_SUPPORT_FN = {'G', 'F'};
     public static final byte[] MAGIC_GET_DEVICE_NAME       = {'G', 'P'};
     public static final byte[] MAGIC_GET_REAL_BLOOD_OXYGEN = {'I', 'S'};

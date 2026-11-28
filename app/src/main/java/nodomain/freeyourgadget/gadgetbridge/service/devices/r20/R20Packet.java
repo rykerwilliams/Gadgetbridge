@@ -105,6 +105,9 @@ public final class R20Packet {
         return new R20Packet(R20Constants.SETTING_TIME, p.array());
     }
 
+    public static R20Packet getSupportFunction() {
+        return new R20Packet(R20Constants.GET_SUPPORT_FUNCTION, R20Constants.MAGIC_GET_SUPPORT_FUNCTION);
+    }
     public static R20Packet getDeviceInfo() {
         return new R20Packet(R20Constants.GET_DEVICE_INFO, R20Constants.MAGIC_GET_DEVICE_INFO);
     }
