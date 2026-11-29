@@ -506,16 +506,13 @@ public class R20DeviceSupport extends AbstractBTLESingleDeviceSupport {
      * <p>Visible-for-testing pure function.
      */
     /**
-     * Every record still on the ring is stored again on each sync. All writes are
-     * insert-or-replace (workouts check for an existing row), so this is idempotent,
-     * and it repairs anything missing from the local database (seen on an R21: a
-     * day of heart rate and most of a night's sleep vanished locally while the
-     * watermark said "already seen", so they were never re-saved). The ring keeps
-     * about a week of history, so the extra work is small. The watermark is still
-     * kept for logging.
+     * True when a record is newer than the watermark. Used only to decide whether to
+     * ACK a history block: the firmware treats ACK as "consumed, send the next page",
+     * so ACKing old blocks loops forever (seen: 1,286 ACKs in one sync) and ACKed
+     * records are not sent again. Storage does not use this; see the handlers.
      */
     static boolean isNewRecord(long recordTsMs, long hwmTsMs) {
-        return recordTsMs > 0L;
+        return recordTsMs > 0L && recordTsMs > hwmTsMs;
     }
 
     /** Read the HWM for a given metric. Returns 0 if no records have ever been processed.
@@ -585,7 +582,12 @@ public class R20DeviceSupport extends AbstractBTLESingleDeviceSupport {
         final List<R20Packet.HrRecord> all = R20Packet.parseHrRecords(payload);
         final long hwm = getHwm(HWM_HR);
         final List<R20Packet.HrRecord> records = new ArrayList<>(all.size());
-        for (R20Packet.HrRecord r : all) if (isNewRecord(r.timestampMs, hwm)) records.add(r);
+        boolean anyNew = false;
+        for (R20Packet.HrRecord r : all) {
+            if (r.timestampMs <= 0L) continue;
+            records.add(r); // store everything the ring sends (insert-or-replace repairs gaps)
+            if (isNewRecord(r.timestampMs, hwm)) anyNew = true;
+        }
         logHistoryBlock("HR", all.size(), records.size(), hwm, payload.length);
         final boolean persisted = records.isEmpty() || withDb((session, deviceId, userId) -> {
             GenericHeartRateSampleProvider hrProvider =
@@ -613,7 +615,7 @@ public class R20DeviceSupport extends AbstractBTLESingleDeviceSupport {
         // block in our read-only-ring mode (no HEALTH_DELETE_* afterwards) puts
         // us in an infinite loop because the read cursor never advances.
         // Skipping the ACK lets the firmware time out and stop the stream.
-        if (!records.isEmpty() && persisted) {
+        if (anyNew && persisted) {
             sendHistoryAck(R20Constants.HEALTH_STREAM_HEART, payload.length);
         }
         long newest = 0L;
@@ -630,7 +632,12 @@ public class R20DeviceSupport extends AbstractBTLESingleDeviceSupport {
         final List<R20Packet.BpRecord> all = R20Packet.parseBpRecords(payload);
         final long hwm = getHwm(HWM_BP);
         final List<R20Packet.BpRecord> records = new ArrayList<>(all.size());
-        for (R20Packet.BpRecord r : all) if (isNewRecord(r.timestampMs, hwm)) records.add(r);
+        boolean anyNew = false;
+        for (R20Packet.BpRecord r : all) {
+            if (r.timestampMs <= 0L) continue;
+            records.add(r); // store everything the ring sends (insert-or-replace repairs gaps)
+            if (isNewRecord(r.timestampMs, hwm)) anyNew = true;
+        }
         logHistoryBlock("BP", all.size(), records.size(), hwm, payload.length);
         final boolean persisted = records.isEmpty() || withDb((session, deviceId, userId) -> {
             // Batch-build, then a single addSamples() per provider — addSample()
@@ -658,7 +665,7 @@ public class R20DeviceSupport extends AbstractBTLESingleDeviceSupport {
                 new GenericHeartRateSampleProvider(getDevice(), session).addSamples(hrBatch);
             }
         });
-        if (!records.isEmpty() && persisted) sendHistoryAck(R20Constants.HEALTH_STREAM_BLOOD, payload.length);
+        if (anyNew && persisted) sendHistoryAck(R20Constants.HEALTH_STREAM_BLOOD, payload.length);
         long newest = 0L;
         for (R20Packet.BpRecord r : records) if (r.timestampMs > newest) newest = r.timestampMs;
         if (persisted) {
@@ -719,7 +726,12 @@ public class R20DeviceSupport extends AbstractBTLESingleDeviceSupport {
         final List<R20Packet.AllRecord> all = R20Packet.parseAllRecords(payload);
         final long hwm = getHwm(HWM_ALL);
         final List<R20Packet.AllRecord> records = new ArrayList<>(all.size());
-        for (R20Packet.AllRecord r : all) if (isNewRecord(r.timestampMs, hwm)) records.add(r);
+        boolean anyNew = false;
+        for (R20Packet.AllRecord r : all) {
+            if (r.timestampMs <= 0L) continue;
+            records.add(r); // store everything the ring sends (insert-or-replace repairs gaps)
+            if (isNewRecord(r.timestampMs, hwm)) anyNew = true;
+        }
         logHistoryBlock("All-metrics", all.size(), records.size(), hwm, payload.length);
         updateTemperatureSupport(all);
         final boolean persisted = records.isEmpty() || withDb((session, deviceId, userId) -> {
@@ -774,7 +786,7 @@ public class R20DeviceSupport extends AbstractBTLESingleDeviceSupport {
             if (!hrvBatch.isEmpty())  new GenericHrvValueSampleProvider(getDevice(), session).addSamples(hrvBatch);
             if (!tempBatch.isEmpty()) new GenericTemperatureSampleProvider(getDevice(), session).addSamples(tempBatch);
         });
-        if (!records.isEmpty() && persisted) sendHistoryAck(R20Constants.HEALTH_STREAM_ALL, payload.length);
+        if (anyNew && persisted) sendHistoryAck(R20Constants.HEALTH_STREAM_ALL, payload.length);
         long newest = 0L;
         for (R20Packet.AllRecord r : records) if (r.timestampMs > newest) newest = r.timestampMs;
         if (persisted) {
@@ -791,7 +803,12 @@ public class R20DeviceSupport extends AbstractBTLESingleDeviceSupport {
         final List<R20Packet.SportRecord> all = R20Packet.parseSportRecords(payload);
         final long hwm = getHwm(HWM_SPORT);
         final List<R20Packet.SportRecord> records = new ArrayList<>(all.size());
-        for (R20Packet.SportRecord r : all) if (isNewRecord(r.endTimeMs, hwm)) records.add(r);
+        boolean anyNew = false;
+        for (R20Packet.SportRecord r : all) {
+            if (r.endTimeMs <= 0L) continue;
+            records.add(r); // store everything the ring sends (insert-or-replace repairs gaps)
+            if (isNewRecord(r.endTimeMs, hwm)) anyNew = true;
+        }
         logHistoryBlock("Sport", all.size(), records.size(), hwm, payload.length);
         long newest = 0L;
         for (R20Packet.SportRecord r : records) {
@@ -836,7 +853,7 @@ public class R20DeviceSupport extends AbstractBTLESingleDeviceSupport {
             }
         });
         sportPersisted.set(persisted);
-        if (!records.isEmpty() && sportPersisted.get()) {
+        if (anyNew && sportPersisted.get()) {
             sendHistoryAck(R20Constants.HEALTH_STREAM_SPORT, payload.length);
             advanceHwm(HWM_SPORT, newest);
         } else if (!records.isEmpty()) {
@@ -857,7 +874,12 @@ public class R20DeviceSupport extends AbstractBTLESingleDeviceSupport {
         final List<R20Packet.SportModeRecord> all = R20Packet.parseSportModeRecords(payload);
         final long hwm = getHwm(HWM_SPORT_MODE);
         final List<R20Packet.SportModeRecord> records = new ArrayList<>(all.size());
-        for (R20Packet.SportModeRecord r : all) if (isNewRecord(r.endTimeMs, hwm)) records.add(r);
+        boolean anyNew = false;
+        for (R20Packet.SportModeRecord r : all) {
+            if (r.endTimeMs <= 0L) continue;
+            records.add(r); // store everything the ring sends (insert-or-replace repairs gaps)
+            if (isNewRecord(r.endTimeMs, hwm)) anyNew = true;
+        }
         logHistoryBlock("SportMode", all.size(), records.size(), hwm, payload.length);
         long newest = 0L;
         for (R20Packet.SportModeRecord r : records) {
@@ -906,7 +928,7 @@ public class R20DeviceSupport extends AbstractBTLESingleDeviceSupport {
                 summaryDao.insert(summary);
             }
         });
-        if (!records.isEmpty() && persisted) {
+        if (anyNew && persisted) {
             sendHistoryAck(R20Constants.HEALTH_HISTORY_SPORT_MODE, payload.length);
             advanceHwm(HWM_SPORT_MODE, newest);
         } else if (!records.isEmpty()) {
@@ -976,7 +998,12 @@ public class R20DeviceSupport extends AbstractBTLESingleDeviceSupport {
         final List<R20Packet.SleepSession> allSessions = R20Packet.parseSleepSessions(payload);
         final long hwm = getHwm(HWM_SLEEP);
         final List<R20Packet.SleepSession> sessions = new ArrayList<>(allSessions.size());
-        for (R20Packet.SleepSession s : allSessions) if (isNewRecord(s.endTimeMs, hwm)) sessions.add(s);
+        boolean anyNew = false;
+        for (R20Packet.SleepSession s : allSessions) {
+            if (s.endTimeMs <= 0L) continue;
+            sessions.add(s); // store everything the ring sends (insert-or-replace repairs gaps)
+            if (isNewRecord(s.endTimeMs, hwm)) anyNew = true;
+        }
         logHistoryBlock("Sleep", allSessions.size(), sessions.size(), hwm, payload.length);
         final boolean persisted = sessions.isEmpty() || withDb((session, deviceId, userId) -> {
             GenericSleepStageSampleProvider provider =
@@ -1070,7 +1097,9 @@ public class R20DeviceSupport extends AbstractBTLESingleDeviceSupport {
                 metricProvider.addSamples(metricBatch);
             }
         });
-        if (!sessions.isEmpty() && persisted) sendHistoryAck(R20Constants.HEALTH_STREAM_SLEEP, ackLen);
+        // Never ACK sleep: after an ACK the ring stops reporting those sessions
+        // (an R21 went from 4 sessions to 0), and unacked sessions are re-sent on
+        // every sync, which is what lets the local copy repair itself.
         long newest = 0L;
         for (R20Packet.SleepSession s : sessions) if (s.endTimeMs > newest) newest = s.endTimeMs;
         if (persisted) {
