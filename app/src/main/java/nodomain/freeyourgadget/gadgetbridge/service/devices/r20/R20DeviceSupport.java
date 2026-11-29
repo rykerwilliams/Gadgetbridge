@@ -196,6 +196,17 @@ public class R20DeviceSupport extends AbstractBTLESingleDeviceSupport {
         writePacket(builder, R20Packet.healthHistory(R20Constants.HEALTH_HISTORY_HEART));
         writePacket(builder, R20Packet.healthHistory(R20Constants.HEALTH_HISTORY_BLOOD));
         sleepStreamBuf = new byte[0];
+        // One-time: forget the sleep watermark so every session still on the ring is
+        // stored again (insert-or-replace). Repairs nights saved while still in progress.
+        try {
+            final android.content.SharedPreferences dp = getDevicePrefs().getPreferences();
+            if (!dp.getBoolean("r20_sleep_reimport_v1", false)) {
+                dp.edit().remove(HWM_SLEEP).putBoolean("r20_sleep_reimport_v1", true).apply();
+                LOG.info("R20: re-importing all sleep sessions from the ring");
+            }
+        } catch (Exception e) {
+            LOG.warn("R20 sleep re-import flag failed", e);
+        }
         writePacket(builder, R20Packet.healthHistory(R20Constants.HEALTH_HISTORY_SLEEP));
         writePacket(builder, R20Packet.healthHistory(R20Constants.HEALTH_HISTORY_SPORT));
         writePacket(builder, R20Packet.healthHistory(R20Constants.HEALTH_HISTORY_ALL));
@@ -975,6 +986,9 @@ public class R20DeviceSupport extends AbstractBTLESingleDeviceSupport {
             }
             if (!sleepStageBatch.isEmpty()) {
                 provider.addSamples(sleepStageBatch);
+                final GenericSleepStageSample lastStage = sleepStageBatch.get(sleepStageBatch.size() - 1);
+                LOG.info("R20 stored {} sleep stages, last at {} ({}s)", sleepStageBatch.size(),
+                        lastStage.getTimestamp(), lastStage.getDuration());
             }
             double debtH = R20DerivedMetrics.sleepDebtHours(sessions, 8.0);
             LOG.info("R20 sleep debt over last {} sessions: {} hours",

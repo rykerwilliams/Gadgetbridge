@@ -75,7 +75,8 @@ class R20ActivitySampleProvider(private val dev: GBDevice, private val sess: Dao
         sleepStages.getLastSampleBefore(from * 1000L)?.let { prev ->
             if (prev.timestamp + prev.duration * 1000L > from * 1000L) stages.add(0, prev)
         }
-        LOG.debug("R20 sleep overlay: {} stage records in {}..{}", stages.size, from, to)
+        LOG.info("R20 sleep overlay: {} stage records in {}..{} (first {}, last {})",
+            stages.size, from, to, stages.firstOrNull()?.timestamp, stages.lastOrNull()?.timestamp)
         for (st in stages) {
             val kind = ActivityKind.fromCode(st.stage)
             if (kind == ActivityKind.UNKNOWN) continue
