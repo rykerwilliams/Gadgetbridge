@@ -664,12 +664,44 @@ public class R20DeviceSupport extends AbstractBTLESingleDeviceSupport {
         });
     }
 
+    /**
+     * Not every ring answers the feature-flag query (an R21 on fw 1.13 doesn't), so
+     * also decide from the data: a real reading enables the temperature chart; a
+     * run of records with an empty temperature field (and no reading ever) hides it.
+     */
+    private void updateTemperatureSupport(List<R20Packet.AllRecord> records) {
+        final android.content.SharedPreferences prefs =
+                GBApplication.getDeviceSpecificSharedPrefs(getDevice().getAddress());
+        int empty = 0;
+        for (R20Packet.AllRecord r : records) {
+            if (r.timestampMs < 1577836800000L) continue;
+            if (r.temperature >= 30.0 && r.temperature <= 45.0) {
+                if (!prefs.getBoolean(R20Constants.PREF_HAS_TEMPERATURE, false)
+                        || !prefs.contains(R20Constants.PREF_HAS_TEMPERATURE)) {
+                    LOG.info("R20 temperature reading seen ({}), enabling temperature", r.temperature);
+                }
+                prefs.edit().putBoolean(R20Constants.PREF_HAS_TEMPERATURE, true)
+                        .putBoolean(PREF_TEMP_SEEN, true).apply();
+                return;
+            }
+            empty++;
+        }
+        if (empty >= 3 && !prefs.getBoolean(PREF_TEMP_SEEN, false)
+                && prefs.getBoolean(R20Constants.PREF_HAS_TEMPERATURE, true)) {
+            LOG.info("R20: {} records with no temperature value; hiding temperature", empty);
+            prefs.edit().putBoolean(R20Constants.PREF_HAS_TEMPERATURE, false).apply();
+        }
+    }
+
+    private static final String PREF_TEMP_SEEN = "r20_temperature_seen";
+
     private long handleAllHistory(byte[] payload) {
         final List<R20Packet.AllRecord> all = R20Packet.parseAllRecords(payload);
         final long hwm = getHwm(HWM_ALL);
         final List<R20Packet.AllRecord> records = new ArrayList<>(all.size());
         for (R20Packet.AllRecord r : all) if (isNewRecord(r.timestampMs, hwm)) records.add(r);
         logHistoryBlock("All-metrics", all.size(), records.size(), hwm, payload.length);
+        updateTemperatureSupport(all);
         final boolean persisted = records.isEmpty() || withDb((session, deviceId, userId) -> {
             final java.util.List<GenericHeartRateSample> hrBatch = new ArrayList<>(records.size());
             final java.util.List<GenericSpo2Sample> spo2Batch = new ArrayList<>(records.size());
