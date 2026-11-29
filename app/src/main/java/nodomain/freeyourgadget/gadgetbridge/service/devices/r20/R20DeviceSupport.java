@@ -200,8 +200,8 @@ public class R20DeviceSupport extends AbstractBTLESingleDeviceSupport {
         // stored again (insert-or-replace). Repairs nights saved while still in progress.
         try {
             final android.content.SharedPreferences dp = getDevicePrefs().getPreferences();
-            if (!dp.getBoolean("r20_sleep_reimport_v1", false)) {
-                dp.edit().remove(HWM_SLEEP).putBoolean("r20_sleep_reimport_v1", true).apply();
+            if (!dp.getBoolean("r20_sleep_reimport_v2", false)) {
+                dp.edit().remove(HWM_SLEEP).putBoolean("r20_sleep_reimport_v2", true).apply();
                 LOG.info("R20: re-importing all sleep sessions from the ring");
             }
         } catch (Exception e) {
@@ -989,6 +989,12 @@ public class R20DeviceSupport extends AbstractBTLESingleDeviceSupport {
                 final GenericSleepStageSample lastStage = sleepStageBatch.get(sleepStageBatch.size() - 1);
                 LOG.info("R20 stored {} sleep stages, last at {} ({}s)", sleepStageBatch.size(),
                         lastStage.getTimestamp(), lastStage.getDuration());
+                // Read back what the database now holds for each session, to catch lost stages.
+                for (R20Packet.SleepSession s : sessions) {
+                    final int inDb = provider.getAllSamples(s.startTimeMs, s.endTimeMs).size();
+                    LOG.info("R20 sleep session {} -> {}: {} stages sent, {} in database",
+                            s.startTimeMs, s.endTimeMs, s.stages.size(), inDb);
+                }
             }
             double debtH = R20DerivedMetrics.sleepDebtHours(sessions, 8.0);
             LOG.info("R20 sleep debt over last {} sessions: {} hours",
