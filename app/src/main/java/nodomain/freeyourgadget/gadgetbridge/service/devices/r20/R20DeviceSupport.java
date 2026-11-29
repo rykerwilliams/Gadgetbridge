@@ -505,8 +505,17 @@ public class R20DeviceSupport extends AbstractBTLESingleDeviceSupport {
      *
      * <p>Visible-for-testing pure function.
      */
+    /**
+     * Every record still on the ring is stored again on each sync. All writes are
+     * insert-or-replace (workouts check for an existing row), so this is idempotent,
+     * and it repairs anything missing from the local database (seen on an R21: a
+     * day of heart rate and most of a night's sleep vanished locally while the
+     * watermark said "already seen", so they were never re-saved). The ring keeps
+     * about a week of history, so the extra work is small. The watermark is still
+     * kept for logging.
+     */
     static boolean isNewRecord(long recordTsMs, long hwmTsMs) {
-        return recordTsMs > 0L && recordTsMs > hwmTsMs;
+        return recordTsMs > 0L;
     }
 
     /** Read the HWM for a given metric. Returns 0 if no records have ever been processed.
