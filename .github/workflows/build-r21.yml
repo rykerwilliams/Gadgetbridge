@@ -41,6 +41,11 @@ jobs:
           [ -n "$apk" ] || apk=$(find app/build/outputs/apk -name '*.apk' | head -1)
           cp "$apk" gadgetbridge-r21.apk
           hash=$(git rev-parse --short HEAD)
+          # Permanent per-build release, so each build has its own link
+          gh release create "r21-$hash" gadgetbridge-r21.apk \
+            --target "$GITHUB_SHA" --prerelease \
+            --title "Gadgetbridge R21 build $hash" \
+            --notes "Debug build of Codeberg PR #6239 + R21 fixes. App version ends in -$hash." || true
           gh release delete r21-latest --yes --cleanup-tag || true
           gh release create r21-latest gadgetbridge-r21.apk \
             --target "$GITHUB_SHA" --prerelease \
