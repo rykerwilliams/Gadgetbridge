@@ -323,6 +323,56 @@ public class R20DeviceSupport extends AbstractBTLESingleDeviceSupport {
     /** Set once a GET_DEVICE_INFO reply carried a battery level; that source wins. */
     private boolean batteryFromDeviceInfo = false;
 
+    // -------- Live activity (realtime steps) --------
+    // The R21 does not stream steps, so while the Live activity screen is open we
+    // poll the ring's running step total and send the increase as a realtime sample.
+    private static final long LIVE_STEPS_POLL_SECONDS = 5;
+    private java.util.concurrent.ScheduledExecutorService liveStepsScheduler;
+    private int lastLiveSteps = -1;
+    private long lastStepPersistMs = 0L;
+
+    @Override
+    public void onEnableRealtimeSteps(boolean enable) {
+        if (enable) {
+            if (liveStepsScheduler != null) return;
+            lastLiveSteps = -1;
+            liveStepsScheduler = java.util.concurrent.Executors.newSingleThreadScheduledExecutor();
+            liveStepsScheduler.scheduleWithFixedDelay(() -> {
+                try {
+                    TransactionBuilder b = createTransactionBuilder("R20 live steps poll");
+                    writePacket(b, R20Packet.getNowStep());
+                    b.queue();
+                } catch (Exception e) {
+                    LOG.warn("R20 live steps poll failed", e);
+                }
+            }, 0, LIVE_STEPS_POLL_SECONDS, java.util.concurrent.TimeUnit.SECONDS);
+            LOG.info("R20 live steps polling started");
+        } else if (liveStepsScheduler != null) {
+            liveStepsScheduler.shutdownNow();
+            liveStepsScheduler = null;
+            LOG.info("R20 live steps polling stopped");
+        }
+    }
+
+    /** Intent extras need a Serializable; delivered in-process by LocalBroadcastManager. */
+    static final class LiveStepSample extends GenericActivitySample implements java.io.Serializable {
+        private static final long serialVersionUID = 1L;
+    }
+
+    private void sendLiveStepSample(int totalSteps, long nowMs) {
+        int delta = lastLiveSteps < 0 ? 0 : Math.max(0, totalSteps - lastLiveSteps);
+        lastLiveSteps = totalSteps;
+        final LiveStepSample sample = new LiveStepSample();
+        sample.setTimestamp((int) (nowMs / 1000L));
+        sample.setSteps(delta);
+        sample.setRawKind(ActivityKind.ACTIVITY.getCode());
+        final Intent intent = new Intent(DeviceService.ACTION_REALTIME_SAMPLES)
+                .putExtra(GBDevice.EXTRA_DEVICE, getDevice())
+                .putExtra(DeviceService.EXTRA_REALTIME_SAMPLE, sample);
+        LocalBroadcastManager.getInstance(getContext()).sendBroadcast(intent);
+        LOG.debug("R20 live steps: total {} (+{})", totalSteps, delta);
+    }
+
     private void handleVendor(R20Packet pkt) {
         int dtype = pkt.getDataType();
         byte[] p  = pkt.getPayload();
@@ -373,11 +423,16 @@ public class R20DeviceSupport extends AbstractBTLESingleDeviceSupport {
                 LOG.info("R20 current step count: {} (raw {})", steps, GB.hexdump(p));
                 if (steps >= 0) {
                     final long now = System.currentTimeMillis();
-                    withDb((session, deviceId, userId) ->
-                            new GenericMetricSampleProvider(getDevice(), session).addSample(
-                                    new GenericMetricSample(now, deviceId, userId,
-                                            R20ActivitySampleProvider.STEPS_CUMULATIVE_METRIC_ID,
-                                            (double) steps, null)));
+                    if (liveStepsScheduler != null) sendLiveStepSample(steps, now);
+                    // While Live activity polls every few seconds, store at most one point a minute.
+                    if (liveStepsScheduler == null || now - lastStepPersistMs >= 60_000L) {
+                        lastStepPersistMs = now;
+                        withDb((session, deviceId, userId) ->
+                                new GenericMetricSampleProvider(getDevice(), session).addSample(
+                                        new GenericMetricSample(now, deviceId, userId,
+                                                R20ActivitySampleProvider.STEPS_CUMULATIVE_METRIC_ID,
+                                                (double) steps, null)));
+                    }
                 }
                 break;
             }
