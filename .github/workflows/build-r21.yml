@@ -33,6 +33,14 @@ jobs:
           name: gadgetbridge-r21-apk
           path: app/build/outputs/apk/**/*.apk
           if-no-files-found: error
+      - name: Check the APK is signed with the fork's fixed key
+        run: |
+          apk=$(find app/build/outputs/apk -name '*mainline*debug*.apk' | head -1)
+          [ -n "$apk" ] || apk=$(find app/build/outputs/apk -name '*.apk' | head -1)
+          want=$(keytool -list -v -keystore .github/r21-debug.keystore -storepass android | grep 'SHA256:' | head -1 | awk '{print $2}')
+          got=$(keytool -printcert -jarfile "$apk" | grep 'SHA256:' | head -1 | awk '{print $2}')
+          echo "expected $want"; echo "got      $got"
+          [ "$want" = "$got" ] || { echo "APK not signed with the fixed key"; exit 1; }
       - name: Publish APK as the "r21-latest" release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

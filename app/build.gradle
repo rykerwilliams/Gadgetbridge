@@ -120,6 +120,17 @@ android {
     }
 
     signingConfigs {
+        // R21 fork: sign debug builds with a fixed key so each new build installs
+        // as an update. (CI runners ignore ~/.android/debug.keystore.)
+        debug {
+            def r21Key = rootProject.file('.github/r21-debug.keystore')
+            if (r21Key.exists()) {
+                storeFile r21Key
+                storePassword 'android'
+                keyAlias 'androiddebugkey'
+                keyPassword 'android'
+            }
+        }
         nightly {
             if (System.getProperty("nightly_store_file") != null) {
                 storeFile file(System.getProperty("nightly_store_file"))
