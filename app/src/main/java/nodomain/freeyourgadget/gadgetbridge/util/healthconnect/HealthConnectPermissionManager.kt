@@ -77,7 +77,14 @@ object HealthConnectPermissionManager {
             HealthConnectDataType.SLEEP -> setOf(HealthPermission.getWritePermission(SleepSessionRecord::class))
             HealthConnectDataType.VO2MAX -> setOf(HealthPermission.getWritePermission(Vo2MaxRecord::class))
             HealthConnectDataType.HRV -> setOf(HealthPermission.getWritePermission(HeartRateVariabilityRmssdRecord::class))
-            HealthConnectDataType.WEIGHT -> setOf(HealthPermission.getWritePermission(WeightRecord::class))
+            HealthConnectDataType.WEIGHT -> setOf(
+                HealthPermission.getWritePermission(WeightRecord::class),
+                HealthPermission.getWritePermission(androidx.health.connect.client.records.BodyFatRecord::class),
+                HealthPermission.getWritePermission(androidx.health.connect.client.records.BoneMassRecord::class),
+                HealthPermission.getWritePermission(androidx.health.connect.client.records.LeanBodyMassRecord::class),
+                HealthPermission.getWritePermission(androidx.health.connect.client.records.BasalMetabolicRateRecord::class),
+                HealthPermission.getWritePermission(androidx.health.connect.client.records.BodyWaterMassRecord::class)
+            )
             HealthConnectDataType.SPO2 -> setOf(HealthPermission.getWritePermission(OxygenSaturationRecord::class))
             HealthConnectDataType.RESPIRATORY_RATE -> setOf(HealthPermission.getWritePermission(RespiratoryRateRecord::class))
             HealthConnectDataType.RESTING_HEART_RATE -> setOf(HealthPermission.getWritePermission(RestingHeartRateRecord::class))

@@ -28,6 +28,8 @@ import org.slf4j.LoggerFactory;
 import java.util.Calendar;
 import java.util.Date;
 import java.util.GregorianCalendar;
+import java.util.List;
+import java.util.Locale;
 import java.util.UUID;
 
 import nodomain.freeyourgadget.gadgetbridge.GBApplication;
@@ -36,7 +38,11 @@ import nodomain.freeyourgadget.gadgetbridge.database.DBHandler;
 import nodomain.freeyourgadget.gadgetbridge.database.DBHelper;
 import nodomain.freeyourgadget.gadgetbridge.deviceevents.GBDeviceEventVersionInfo;
 import nodomain.freeyourgadget.gadgetbridge.devices.MiScaleWeightSampleProvider;
+import nodomain.freeyourgadget.gadgetbridge.devices.GenericMetricSampleProvider;
+import nodomain.freeyourgadget.gadgetbridge.devices.miscale.MiScaleBodyMetrics;
+import nodomain.freeyourgadget.gadgetbridge.entities.GenericMetricSample;
 import nodomain.freeyourgadget.gadgetbridge.entities.MiScaleWeightSample;
+import nodomain.freeyourgadget.gadgetbridge.model.ActivityUser;
 import nodomain.freeyourgadget.gadgetbridge.impl.GBDevice;
 import nodomain.freeyourgadget.gadgetbridge.service.btle.AbstractBTLESingleDeviceSupport;
 import nodomain.freeyourgadget.gadgetbridge.service.btle.BLETypeConversions;
@@ -116,7 +122,12 @@ public class MiCompositionScaleDeviceSupport extends AbstractBTLESingleDeviceSup
                         BLETypeConversions.toUint16(data, 11),
                         flags
                 );
-                handleWeightInfo(date, weightKg);
+                // Bit 1 of the flags: the packet also carries bio-impedance (bytes 9-10).
+                final boolean hasImpedance = testBit(flags, 1);
+                final int impedance = hasImpedance ? BLETypeConversions.toUint16(data, 9) : 0;
+                LOG.info("Mi scale reading: {} kg, impedance {} (flags {}), scale time {}",
+                        weightKg, impedance, String.format("%02x", flags), date);
+                handleWeightInfo(date, weightKg, impedance);
             }
 
             return true;
@@ -136,23 +147,108 @@ public class MiCompositionScaleDeviceSupport extends AbstractBTLESingleDeviceSup
         handleGBDeviceEvent(versionCmd);
     }
 
-    private void handleWeightInfo(final Date date, final float weightKg) {
-        GB.toast(getContext().getString(R.string.weight_kg, weightKg), Toast.LENGTH_SHORT, GB.INFO);
+    /** Readings whose scale clock is further than this from the phone use the phone's time. */
+    private static final long MAX_SCALE_CLOCK_DRIFT_MS = 10 * 60 * 1000L;
+    /** A reading counts as "you" when within this of your last weight (or profile weight). */
+    private static final float MIN_PERSON_TOLERANCE_KG = 5f;
+    private static final float PERSON_TOLERANCE_FRACTION = 0.10f;
+
+    private void handleWeightInfo(final Date scaleDate, final float weightKg, final int impedance) {
+        // 1. Timestamp: Gadgetbridge never sets the scale's clock, so it is often wrong
+        //    (readings then land on the wrong day and the weight chart looks empty).
+        final long nowMs = System.currentTimeMillis();
+        long ts = scaleDate.getTime();
+        if (Math.abs(ts - nowMs) > MAX_SCALE_CLOCK_DRIFT_MS) {
+            LOG.info("Mi scale clock is off by {} min; using the phone's time", (ts - nowMs) / 60000L);
+            ts = nowMs;
+        }
 
         try (DBHandler db = GBApplication.acquireDB()) {
             final MiScaleWeightSampleProvider provider = new MiScaleWeightSampleProvider(getDevice(), db.getDaoSession());
             final Long userId = DBHelper.getUser(db.getDaoSession()).getId();
             final Long deviceId = DBHelper.getDevice(getDevice(), db.getDaoSession()).getId();
+            final ActivityUser user = new ActivityUser();
 
-            provider.addSample(new MiScaleWeightSample(
-                    date.getTime(),
-                    deviceId,
-                    userId,
-                    weightKg
-            ));
+            // 2. Whose reading is it? Several phones may be near a shared scale. Keep it only
+            //    when it is close to this phone's person: their last weight on this scale,
+            //    or the weight in "About you" for the very first reading.
+            final MiScaleWeightSample last = provider.getLatestSample();
+            final float reference = last != null ? last.getWeightKg() : user.getWeightKg();
+            final float tolerance = Math.max(MIN_PERSON_TOLERANCE_KG, reference * PERSON_TOLERANCE_FRACTION);
+            if (reference > 0 && Math.abs(weightKg - reference) > tolerance) {
+                LOG.info("Mi scale: {} kg is more than {} kg from this user's {} kg; ignoring (someone else)",
+                        weightKg, tolerance, reference);
+                GB.toast(String.format(Locale.ROOT, "Scale: ignored %.1f kg (not you?)", weightKg),
+                        Toast.LENGTH_SHORT, GB.INFO);
+                return;
+            }
+
+            // The scale repeats a stabilized reading (first without, then with impedance):
+            // store the weight once per weigh-in.
+            final List<MiScaleWeightSample> recent = provider.getAllSamples(ts - 120_000L, ts + 120_000L);
+            boolean duplicate = false;
+            long sampleTs = ts;
+            for (MiScaleWeightSample r : recent) {
+                if (Math.abs(r.getWeightKg() - weightKg) < 0.11f) {
+                    duplicate = true;
+                    sampleTs = r.getTimestamp(); // attach body composition to that reading
+                    break;
+                }
+            }
+            if (!duplicate) {
+                provider.addSample(new MiScaleWeightSample(ts, deviceId, userId, weightKg));
+                GB.toast(getContext().getString(R.string.weight_kg, weightKg), Toast.LENGTH_SHORT, GB.INFO);
+            }
+
+            // 3. Body composition from the impedance and the "About you" profile.
+            if (impedance > 0) {
+                saveBodyComposition(db, user, deviceId, userId, sampleTs, weightKg, impedance);
+            }
         } catch (final Exception e) {
             LOG.error("Error saving weight sample", e);
         }
+    }
+
+    private void saveBodyComposition(final DBHandler db, final ActivityUser user, final Long deviceId,
+                                     final Long userId, final long ts, final float weightKg, final int impedance) {
+        final int gender = user.getGender();
+        if (gender != ActivityUser.GENDER_FEMALE && gender != ActivityUser.GENDER_MALE) {
+            LOG.info("Mi scale: body composition needs sex set to male or female in 'About you'; skipping");
+            return;
+        }
+        final double height = user.getHeightCm();
+        final double age = user.getAge();
+        if (!MiScaleBodyMetrics.inputsValid(weightKg, height, age, impedance)) {
+            LOG.info("Mi scale: body composition inputs out of range (w={}, h={}, age={}, imp={})",
+                    weightKg, height, age, impedance);
+            return;
+        }
+        final MiScaleBodyMetrics m = new MiScaleBodyMetrics(weightKg, height, age,
+                gender == ActivityUser.GENDER_FEMALE, impedance);
+
+        final GenericMetricSampleProvider metrics = new GenericMetricSampleProvider(getDevice(), db.getDaoSession());
+        final double[][] values = {
+                {MiScaleBodyMetrics.METRIC_IMPEDANCE, impedance},
+                {MiScaleBodyMetrics.METRIC_FAT_PERCENT, m.getFatPercentage()},
+                {MiScaleBodyMetrics.METRIC_WATER_PERCENT, m.getWaterPercentage()},
+                {MiScaleBodyMetrics.METRIC_MUSCLE_KG, m.getMuscleMass()},
+                {MiScaleBodyMetrics.METRIC_BONE_KG, m.getBoneMass()},
+                {MiScaleBodyMetrics.METRIC_VISCERAL_FAT, m.getVisceralFat()},
+                {MiScaleBodyMetrics.METRIC_BMR_KCAL, m.getBMR()},
+                {MiScaleBodyMetrics.METRIC_BMI, m.getBMI()},
+                {MiScaleBodyMetrics.METRIC_PROTEIN_PERCENT, m.getProteinPercentage()},
+                {MiScaleBodyMetrics.METRIC_METABOLIC_AGE, m.getMetabolicAge()},
+                {MiScaleBodyMetrics.METRIC_LEAN_MASS_KG, m.getLeanMassKg()},
+        };
+        for (double[] v : values) {
+            metrics.addSample(new GenericMetricSample(ts, deviceId, userId, (int) v[0], v[1], null));
+        }
+        final String summary = String.format(Locale.ROOT,
+                "Body fat %.1f%%, muscle %.1f kg, water %.1f%%, bone %.1f kg, visceral fat %.0f, BMR %.0f kcal",
+                m.getFatPercentage(), m.getMuscleMass(), m.getWaterPercentage(), m.getBoneMass(),
+                m.getVisceralFat(), m.getBMR());
+        LOG.info("Mi scale body composition: {}", summary);
+        GB.toast(summary, Toast.LENGTH_LONG, GB.INFO);
     }
 
     @Override

@@ -626,10 +626,19 @@ class HealthConnectUtils {
                     healthConnectClient, gbDevice, metadata, offset,
                     currentSliceStartTs, currentSliceEndTs, grantedPermissions
                 ))
-                HealthConnectPermissionManager.HealthConnectDataType.WEIGHT -> sliceStats.add(WeightSyncer.sync(
-                    healthConnectClient, gbDevice, metadata, offset,
-                    currentSliceStartTs, currentSliceEndTs, grantedPermissions
-                ))
+                HealthConnectPermissionManager.HealthConnectDataType.WEIGHT -> {
+                    sliceStats.add(WeightSyncer.sync(
+                        healthConnectClient, gbDevice, metadata, offset,
+                        currentSliceStartTs, currentSliceEndTs, grantedPermissions
+                    ))
+                    // Body composition from smart scales (body fat, bone, lean mass, BMR, water)
+                    for (syncer in bodyCompositionSyncers) {
+                        sliceStats.add(syncer.sync(
+                            healthConnectClient, gbDevice, metadata, offset,
+                            currentSliceStartTs, currentSliceEndTs, grantedPermissions
+                        ))
+                    }
+                }
                 HealthConnectPermissionManager.HealthConnectDataType.SPO2 -> sliceStats.add(Spo2Syncer.sync(
                     healthConnectClient, gbDevice, metadata, offset,
                     currentSliceStartTs, currentSliceEndTs, grantedPermissions
