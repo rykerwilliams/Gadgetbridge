@@ -31,7 +31,8 @@ public class XDatePreferenceFragment extends MaterialPreferenceDialogFragment im
 
     @Override
     protected View onCreateDialogView(final Context context) {
-        picker = new DatePicker(context);
+        // Wheel style: the calendar style's year list does not scroll inside this dialog.
+        picker = new DatePicker(context, null, 0, nodomain.freeyourgadget.gadgetbridge.R.style.R21SpinnerDatePicker);
         picker.setPadding(0, 50, 0, 50);
 
         return picker;

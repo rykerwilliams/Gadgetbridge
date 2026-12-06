@@ -188,7 +188,7 @@ public class MiCompositionScaleDeviceSupport extends AbstractBTLESingleDeviceSup
             if (reference > 0 && Math.abs(weightKg - reference) > tolerance) {
                 LOG.info("Mi scale: {} kg is more than {} kg from this user's {} kg; ignoring (someone else)",
                         weightKg, tolerance, reference);
-                GB.toast(String.format(Locale.ROOT, "Scale: ignored %.1f kg (not you?)", weightKg),
+                GB.toast("Scale: ignored " + formatWeight(weightKg) + " (not you?)",
                         Toast.LENGTH_SHORT, GB.INFO);
                 return;
             }
@@ -207,7 +207,7 @@ public class MiCompositionScaleDeviceSupport extends AbstractBTLESingleDeviceSup
             }
             if (!duplicate) {
                 provider.addSample(new MiScaleWeightSample(ts, deviceId, userId, weightKg));
-                GB.toast(getContext().getString(R.string.weight_kg, weightKg), Toast.LENGTH_SHORT, GB.INFO);
+                GB.toast(formatWeight(weightKg), Toast.LENGTH_SHORT, GB.INFO);
             }
 
             // 3. Body composition from the impedance and the "About you" profile.
@@ -217,6 +217,12 @@ public class MiCompositionScaleDeviceSupport extends AbstractBTLESingleDeviceSup
         } catch (final Exception e) {
             LOG.error("Error saving weight sample", e);
         }
+    }
+
+    /** Weight in the unit chosen under Settings > Weight unit. */
+    private String formatWeight(final double kg) {
+        return nodomain.freeyourgadget.gadgetbridge.model.WeightUnit.Companion.formatWeight(
+                getContext(), kg, GBApplication.getPrefs().getWeightUnit());
     }
 
     private void saveBodyComposition(final DBHandler db, final ActivityUser user, final Long deviceId,
@@ -254,9 +260,9 @@ public class MiCompositionScaleDeviceSupport extends AbstractBTLESingleDeviceSup
             metrics.addSample(new GenericMetricSample(ts, deviceId, userId, (int) v[0], v[1], null));
         }
         final String summary = String.format(Locale.ROOT,
-                "Body fat %.1f%%, muscle %.1f kg, water %.1f%%, bone %.1f kg, visceral fat %.0f, BMR %.0f kcal",
-                m.getFatPercentage(), m.getMuscleMass(), m.getWaterPercentage(), m.getBoneMass(),
-                m.getVisceralFat(), m.getBMR());
+                "Body fat %.1f%%, muscle %s, water %.1f%%, bone %s, visceral fat %.0f, BMR %.0f kcal",
+                m.getFatPercentage(), formatWeight(m.getMuscleMass()), m.getWaterPercentage(),
+                formatWeight(m.getBoneMass()), m.getVisceralFat(), m.getBMR());
         LOG.info("Mi scale body composition: {}", summary);
         GB.toast(summary, Toast.LENGTH_LONG, GB.INFO);
     }

@@ -84,6 +84,63 @@ public class AboutUserPreferencesActivity extends AbstractSettingsActivityV2 {
             setInputTypeFor(PREF_USER_ACTIVETIME_MINUTES, InputType.TYPE_CLASS_NUMBER);
             setInputTypeFor(PREF_USER_STEP_LENGTH_CM, InputType.TYPE_CLASS_NUMBER);
             setInputTypeFor(PREF_USER_DISTANCE_METERS, InputType.TYPE_CLASS_NUMBER);
+
+            // Weights follow Settings > Weight unit (stored in kg either way).
+            setupPoundsFor(PREF_USER_WEIGHT_KG, "Weight in lb", true, false);
+            setupPoundsFor(PREF_USER_GOAL_WEIGHT_KG, "Target weight in lb", true, true);
+        }
+
+        private static final double KG_PER_LB = 0.45359237;
+
+        private void setupPoundsFor(final String key, final String title,
+                                    final boolean sendToDevice, final boolean refreshDeviceList) {
+            if (GBApplication.getPrefs().getWeightUnit() != nodomain.freeyourgadget.gadgetbridge.model.WeightUnit.POUND) {
+                return;
+            }
+            final androidx.preference.EditTextPreference pref = findPreference(key);
+            if (pref == null) return;
+            final String lbKey = key + "_lb_display";
+            final android.content.SharedPreferences sp = GBApplication.getPrefs().getPreferences();
+
+            pref.setTitle(title);
+            pref.setSummaryProvider(p -> poundsFor(sp, lbKey, pref.getText()));
+            pref.setOnBindEditTextListener(et -> {
+                et.setInputType(InputType.TYPE_CLASS_NUMBER);
+                et.setText(poundsFor(sp, lbKey, pref.getText()));
+                et.setSelection(et.getText().length());
+            });
+            pref.setOnPreferenceChangeListener((preference, newVal) -> {
+                try {
+                    final long lb = Math.round(Double.parseDouble(newVal.toString().trim()));
+                    final long kg = Math.round(lb * KG_PER_LB);
+                    sp.edit().putString(lbKey, String.valueOf(lb)).apply();
+                    pref.setText(String.valueOf(kg)); // persisted in kg, as the rest of the app expects
+                    if (sendToDevice) {
+                        GBApplication.deviceService().onSendConfiguration(key);
+                    }
+                    if (refreshDeviceList) {
+                        LocalBroadcastManager.getInstance(requireActivity().getApplicationContext())
+                                .sendBroadcast(new Intent(DeviceManager.ACTION_REFRESH_DEVICELIST));
+                    }
+                } catch (final NumberFormatException e) {
+                    LOG.warn("Invalid weight '{}'", newVal);
+                }
+                return false; // already stored (in kg)
+            });
+        }
+
+        /** Pounds to show: what the user typed, if it still matches the stored kg. */
+        private static String poundsFor(final android.content.SharedPreferences sp, final String lbKey, final String kgText) {
+            try {
+                final long kg = Long.parseLong(kgText.trim());
+                final String typed = sp.getString(lbKey, null);
+                if (typed != null && Math.round(Long.parseLong(typed) * KG_PER_LB) == kg) {
+                    return typed;
+                }
+                return String.valueOf(Math.round(kg / KG_PER_LB));
+            } catch (final Exception e) {
+                return "";
+            }
         }
 
         /**
