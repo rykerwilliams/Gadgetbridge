@@ -118,15 +118,25 @@ public class MiCompositionScaleDeviceSupport extends AbstractBTLESingleDeviceSup
                 c.set(year, month - 1, day, hour, minute, second);
                 final Date date = c.getTime();
 
-                float weightKg = WeightMeasurement.weightToKg(
-                        BLETypeConversions.toUint16(data, 11),
-                        flags
-                );
+                // Mi Body Composition Scale 2 puts the unit in byte 0 (bit 0 = lb) and
+                // byte 1 (bit 6 = jin); readings in lb/jin are in 1/100 units, kg in 1/200.
+                // (The generic WeightMeasurement decoder checks byte 1 bit 0, the Mi Scale 1
+                // layout, which read a 175.2 lb reading as 87.6 kg.)
+                final int rawWeight = BLETypeConversions.toUint16(data, 11);
+                final boolean isLbs = testBit(data[0], 0);
+                final boolean isJin = testBit(flags, 6);
+                final float weightKg;
+                if (isLbs) weightKg = (rawWeight / 100f) * 0.45359237f;
+                else if (isJin) weightKg = (rawWeight / 100f) * 0.5f;
+                else weightKg = rawWeight / 200f;
                 // Bit 1 of the flags: the packet also carries bio-impedance (bytes 9-10).
                 final boolean hasImpedance = testBit(flags, 1);
-                final int impedance = hasImpedance ? BLETypeConversions.toUint16(data, 9) : 0;
-                LOG.info("Mi scale reading: {} kg, impedance {} (flags {}), scale time {}",
-                        weightKg, impedance, String.format("%02x", flags), date);
+                int impedance = hasImpedance ? BLETypeConversions.toUint16(data, 9) : 0;
+                // 0xFFFx values are the scale's "could not measure" codes (socks, dry feet...)
+                if (impedance >= 3000) impedance = 0;
+                LOG.info("Mi scale reading: {} kg ({}), impedance {} (ctrl {} {}), scale time {}",
+                        weightKg, isLbs ? "lb" : (isJin ? "jin" : "kg"), impedance,
+                        String.format("%02x", data[0]), String.format("%02x", flags), date);
                 handleWeightInfo(date, weightKg, impedance);
             }
 
