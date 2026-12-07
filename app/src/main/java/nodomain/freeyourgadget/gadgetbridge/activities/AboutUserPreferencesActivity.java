@@ -88,6 +88,88 @@ public class AboutUserPreferencesActivity extends AbstractSettingsActivityV2 {
             // Weights follow Settings > Weight unit (stored in kg either way).
             setupPoundsFor(PREF_USER_WEIGHT_KG, "Weight in lb", true, false);
             setupPoundsFor(PREF_USER_GOAL_WEIGHT_KG, "Target weight in lb", true, true);
+
+            // Height and step length follow Settings > Distance unit (stored in cm either way).
+            setupImperialLengthFor(PREF_USER_HEIGHT_CM, "Height (ft' in\")", true, true, true);
+            setupImperialLengthFor(PREF_USER_STEP_LENGTH_CM, "Step length in inches", false, false, true);
+        }
+
+        private static final double CM_PER_INCH = 2.54;
+
+        private void setupImperialLengthFor(final String key, final String title, final boolean feetAndInches,
+                                            final boolean sendToDevice, final boolean refreshDeviceList) {
+            if (GBApplication.getPrefs().getDistanceUnit() != nodomain.freeyourgadget.gadgetbridge.model.DistanceUnit.IMPERIAL) {
+                return;
+            }
+            final androidx.preference.EditTextPreference pref = findPreference(key);
+            if (pref == null) return;
+            final String inKey = key + "_in_display";
+            final android.content.SharedPreferences sp = GBApplication.getPrefs().getPreferences();
+
+            pref.setTitle(title);
+            pref.setSummaryProvider(p -> formatInches(inchesFor(sp, inKey, pref.getText()), feetAndInches));
+            pref.setOnBindEditTextListener(et -> {
+                et.setFilters(new android.text.InputFilter[0]);
+                et.setInputType(feetAndInches ? InputType.TYPE_CLASS_TEXT : InputType.TYPE_CLASS_NUMBER);
+                et.setHint(feetAndInches ? "e.g. 5'10\"" : "e.g. 30");
+                et.setText(formatInches(inchesFor(sp, inKey, pref.getText()), feetAndInches));
+                et.setSelection(et.getText().length());
+            });
+            pref.setOnPreferenceChangeListener((preference, newVal) -> {
+                final long inches = parseInches(newVal.toString(), feetAndInches);
+                if (inches <= 0) {
+                    LOG.warn("Invalid length '{}'", newVal);
+                    return false;
+                }
+                sp.edit().putString(inKey, String.valueOf(inches)).apply();
+                pref.setText(String.valueOf(Math.round(inches * CM_PER_INCH))); // stored in cm
+                if (sendToDevice) {
+                    GBApplication.deviceService().onSendConfiguration(key);
+                }
+                if (refreshDeviceList) {
+                    LocalBroadcastManager.getInstance(requireActivity().getApplicationContext())
+                            .sendBroadcast(new Intent(DeviceManager.ACTION_REFRESH_DEVICELIST));
+                }
+                return false; // already stored (in cm)
+            });
+        }
+
+        /** Accepts 5'10", 5' 10, 5 10, 5ft 10in, or a plain number of inches (or feet if 8 or less). */
+        static long parseInches(final String text, final boolean feetAndInches) {
+            final String t = text.trim().toLowerCase(java.util.Locale.ROOT);
+            final java.util.regex.Matcher m = java.util.regex.Pattern
+                    .compile("^(\\d+)\\s*(?:'|’|ft|feet|\\s)\\s*(\\d+(?:\\.\\d+)?)?\\s*(?:\"|”|in|inches)?$").matcher(t);
+            try {
+                if (feetAndInches && m.matches()) {
+                    final long feet = Long.parseLong(m.group(1));
+                    final double in = m.group(2) == null ? 0 : Double.parseDouble(m.group(2));
+                    return Math.round(feet * 12 + in);
+                }
+                final double v = Double.parseDouble(t.replaceAll("[^0-9.]", ""));
+                if (feetAndInches && v <= 8) return Math.round(v * 12); // "6" = six feet
+                return Math.round(v);
+            } catch (final Exception e) {
+                return -1;
+            }
+        }
+
+        private static long inchesFor(final android.content.SharedPreferences sp, final String inKey, final String cmText) {
+            try {
+                final long cm = Long.parseLong(cmText.trim());
+                final String typed = sp.getString(inKey, null);
+                if (typed != null && Math.round(Long.parseLong(typed) * CM_PER_INCH) == cm) {
+                    return Long.parseLong(typed);
+                }
+                return Math.round(cm / CM_PER_INCH);
+            } catch (final Exception e) {
+                return -1;
+            }
+        }
+
+        private static String formatInches(final long inches, final boolean feetAndInches) {
+            if (inches <= 0) return "";
+            if (!feetAndInches) return inches + "\"";
+            return (inches / 12) + "' " + (inches % 12) + "\"";
         }
 
         private static final double KG_PER_LB = 0.45359237;
