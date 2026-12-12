@@ -137,7 +137,11 @@ public class MiCompositionScaleDeviceSupport extends AbstractBTLESingleDeviceSup
                 LOG.info("Mi scale reading: {} kg ({}), impedance {} (ctrl {} {}), scale time {}",
                         weightKg, isLbs ? "lb" : (isJin ? "jin" : "kg"), impedance,
                         String.format("%02x", data[0]), String.format("%02x", flags), date);
-                handleWeightInfo(date, weightKg, impedance);
+                // The scale stamps each weigh-in once (bytes 2-8) and repeats that stamp in the
+                // follow-up packets of the same weigh-in (e.g. the one adding impedance); a new
+                // step-on gets a new stamp even when the scale's clock was never set.
+                final String weighInKey = GB.hexdump(data, 2, 7);
+                handleWeightInfo(date, weightKg, impedance, weighInKey);
             }
 
             return true;
@@ -163,7 +167,22 @@ public class MiCompositionScaleDeviceSupport extends AbstractBTLESingleDeviceSup
     private static final float MIN_PERSON_TOLERANCE_KG = 5f;
     private static final float PERSON_TOLERANCE_FRACTION = 0.10f;
 
-    private void handleWeightInfo(final Date scaleDate, final float weightKg, final int impedance) {
+    /** Stamp of the weigh-in handled last, and the timestamp its weight was saved at (-1: not saved). */
+    private String lastWeighInKey;
+    private long lastWeighInTs = -1;
+
+    private void handleWeightInfo(final Date scaleDate, final float weightKg, final int impedance, final String weighInKey) {
+        // Remember the last weigh-in across reconnects, in case the scale sends it again.
+        final android.content.SharedPreferences devPrefs =
+                GBApplication.getDeviceSpecificSharedPrefs(getDevice().getAddress());
+        if (lastWeighInKey == null) {
+            lastWeighInKey = devPrefs.getString("miscale_last_weighin_key", null);
+            lastWeighInTs = devPrefs.getLong("miscale_last_weighin_ts", -1);
+        }
+        final boolean sameWeighIn = weighInKey.equals(lastWeighInKey);
+        if (sameWeighIn && lastWeighInTs < 0) {
+            return; // already ignored (someone else)
+        }
         // 1. Timestamp: Gadgetbridge never sets the scale's clock, so it is often wrong
         //    (readings then land on the wrong day and the weight chart looks empty).
         final long nowMs = System.currentTimeMillis();
@@ -179,35 +198,39 @@ public class MiCompositionScaleDeviceSupport extends AbstractBTLESingleDeviceSup
             final Long deviceId = DBHelper.getDevice(getDevice(), db.getDaoSession()).getId();
             final ActivityUser user = new ActivityUser();
 
-            // 2. Whose reading is it? Several phones may be near a shared scale. Keep it only
-            //    when it is close to this phone's person: their last weight on this scale,
-            //    or the weight in "About you" for the very first reading.
-            final MiScaleWeightSample last = provider.getLatestSample();
-            final float reference = last != null ? last.getWeightKg() : user.getWeightKg();
-            final float tolerance = Math.max(MIN_PERSON_TOLERANCE_KG, reference * PERSON_TOLERANCE_FRACTION);
-            if (reference > 0 && Math.abs(weightKg - reference) > tolerance) {
-                LOG.info("Mi scale: {} kg is more than {} kg from this user's {} kg; ignoring (someone else)",
-                        weightKg, tolerance, reference);
-                GB.toast("Scale: ignored " + formatWeight(weightKg) + " (not you?)",
-                        Toast.LENGTH_SHORT, GB.INFO);
-                return;
-            }
+            final long sampleTs;
+            if (sameWeighIn) {
+                // Follow-up packet of a weigh-in already saved: only add body composition.
+                sampleTs = lastWeighInTs;
+            } else {
+                lastWeighInKey = weighInKey;
+                lastWeighInTs = -1;
 
-            // The scale repeats a stabilized reading (first without, then with impedance):
-            // store the weight once per weigh-in.
-            final List<MiScaleWeightSample> recent = provider.getAllSamples(ts - 120_000L, ts + 120_000L);
-            boolean duplicate = false;
-            long sampleTs = ts;
-            for (MiScaleWeightSample r : recent) {
-                if (Math.abs(r.getWeightKg() - weightKg) < 0.11f) {
-                    duplicate = true;
-                    sampleTs = r.getTimestamp(); // attach body composition to that reading
-                    break;
+                // 2. Whose reading is it? Several phones may be near a shared scale. Keep it only
+                //    when it is close to this phone's person: their last weight on this scale,
+                //    or the weight in "About you" for the very first reading.
+                final MiScaleWeightSample last = provider.getLatestSample();
+                final float reference = last != null ? last.getWeightKg() : user.getWeightKg();
+                final float tolerance = Math.max(MIN_PERSON_TOLERANCE_KG, reference * PERSON_TOLERANCE_FRACTION);
+                if (reference > 0 && Math.abs(weightKg - reference) > tolerance) {
+                    LOG.info("Mi scale: {} kg is more than {} kg from this user's {} kg; ignoring (someone else)",
+                            weightKg, tolerance, reference);
+                    GB.toast("Scale: ignored " + formatWeight(weightKg) + " (not you?)",
+                            Toast.LENGTH_SHORT, GB.INFO);
+                    return;
                 }
-            }
-            if (!duplicate) {
-                provider.addSample(new MiScaleWeightSample(ts, deviceId, userId, weightKg));
+
+                // Every step-on is its own weigh-in. Two within the same second would share a
+                // timestamp (the database key), so nudge the later one.
+                long t = ts;
+                while (!provider.getAllSamples(t, t).isEmpty()) t += 1000L;
+                provider.addSample(new MiScaleWeightSample(t, deviceId, userId, weightKg));
                 GB.toast(formatWeight(weightKg), Toast.LENGTH_SHORT, GB.INFO);
+                LOG.info("Mi scale: saved weigh-in {} at {}", weighInKey, new Date(t));
+                lastWeighInTs = t;
+                sampleTs = t;
+                devPrefs.edit().putString("miscale_last_weighin_key", weighInKey)
+                        .putLong("miscale_last_weighin_ts", t).apply();
             }
 
             // 3. Body composition from the impedance and the "About you" profile.
@@ -223,6 +246,19 @@ public class MiCompositionScaleDeviceSupport extends AbstractBTLESingleDeviceSup
     private String formatWeight(final double kg) {
         return nodomain.freeyourgadget.gadgetbridge.model.WeightUnit.Companion.formatWeight(
                 getContext(), kg, GBApplication.getPrefs().getWeightUnit());
+    }
+
+    /** Body-composition mass in the chosen unit, one decimal ("122.5 lb"). */
+    private String formatMass(final double kg) {
+        final nodomain.freeyourgadget.gadgetbridge.model.WeightUnit unit = GBApplication.getPrefs().getWeightUnit();
+        if (unit == nodomain.freeyourgadget.gadgetbridge.model.WeightUnit.POUND
+                || unit == nodomain.freeyourgadget.gadgetbridge.model.WeightUnit.STONE) {
+            return String.format(Locale.ROOT, "%.1f lb", kg / 0.45359237);
+        }
+        if (unit == nodomain.freeyourgadget.gadgetbridge.model.WeightUnit.JIN) {
+            return String.format(Locale.ROOT, "%.1f jin", kg * 2);
+        }
+        return String.format(Locale.ROOT, "%.1f kg", kg);
     }
 
     private void saveBodyComposition(final DBHandler db, final ActivityUser user, final Long deviceId,
@@ -261,8 +297,8 @@ public class MiCompositionScaleDeviceSupport extends AbstractBTLESingleDeviceSup
         }
         final String summary = String.format(Locale.ROOT,
                 "Body fat %.1f%%, muscle %s, water %.1f%%, bone %s, visceral fat %.0f, BMR %.0f kcal",
-                m.getFatPercentage(), formatWeight(m.getMuscleMass()), m.getWaterPercentage(),
-                formatWeight(m.getBoneMass()), m.getVisceralFat(), m.getBMR());
+                m.getFatPercentage(), formatMass(m.getMuscleMass()), m.getWaterPercentage(),
+                formatMass(m.getBoneMass()), m.getVisceralFat(), m.getBMR());
         LOG.info("Mi scale body composition: {}", summary);
         GB.toast(summary, Toast.LENGTH_LONG, GB.INFO);
     }
